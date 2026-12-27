@@ -42,6 +42,7 @@ const persistentWorld = require('./persistentWorld');
 const persistentEconomy = require('./persistentEconomy');
 const persistentDebt = require('./persistentDebt');
 const persistentSignals = require('./persistentSignals');
+const adminSettings = require('./adminSettings');
 const persistentMarketSignalsService = require('./persistentMarketSignalsService');
 const defaultLogger = require('../utils/logger');
 const checkpointModel = require('../models/pricingCheckpoint.model');
@@ -216,6 +217,7 @@ function assertPublicPersistentBotState(marketState) {
 // returned shape.
 // ---------------------------------------------------------------------------
 async function readMarketSnapshotRows({ world, nowMs, queryable, historyWindow }) {
+  const settings = await adminSettings.loadAdminSettings(queryable);
   const { rows: coinRows } = await queryable.query(
     `SELECT c.coin_id, c.symbol, c.current_price, c.retired
        FROM coins c
@@ -279,7 +281,7 @@ async function readMarketSnapshotRows({ world, nowMs, queryable, historyWindow }
     nowMs,
     epochStartedAtMs: world.epochStartedAtMs
   });
-  return { coinRows, stateByCoinId, checkpointByCoinId, activeEventsByCoin, historyByCoinId, pastPrices };
+  return { coinRows, stateByCoinId, checkpointByCoinId, activeEventsByCoin, historyByCoinId, pastPrices, marketNowMs: adminSettings.marketNowMs(settings, nowMs) };
 }
 
 // `snapshotClient` (issue #56): run the REPEATABLE READ READ ONLY snapshot
@@ -302,7 +304,7 @@ async function loadPersistentBotMarketSnapshot({ world, nowMs, queryable = db, s
   } else {
     rows = await readMarketSnapshotRows({ world, nowMs, queryable, historyWindow });
   }
-  const { coinRows, stateByCoinId, checkpointByCoinId, activeEventsByCoin, historyByCoinId, pastPrices } = rows;
+  const { coinRows, stateByCoinId, checkpointByCoinId, activeEventsByCoin, historyByCoinId, pastPrices, marketNowMs } = rows;
 
   const coins = [];
   const failures = [];
@@ -339,6 +341,7 @@ async function loadPersistentBotMarketSnapshot({ world, nowMs, queryable = db, s
         archetypeId,
         originMs: world.epochStartedAtMs,
         nowMs,
+        marketNowMs,
         structuralReference: state ? state.structuralReference : parseFloat(row.current_price),
         condition: state ? state.condition : 0,
         eventModifier: persistentCoinEventDomain.netActiveModifierCapped(

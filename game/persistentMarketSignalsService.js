@@ -46,6 +46,7 @@ const db = require('../db/connection');
 const persistentWorld = require('./persistentWorld');
 const marketDomain = require('./marketDomain');
 const persistentSignals = require('./persistentSignals');
+const adminSettings = require('./adminSettings');
 
 async function resolveActiveWorldOrNull(queryable) {
   try {
@@ -142,6 +143,12 @@ async function getPersistentMarketSignals({ queryable = db, now = new Date() } =
         regime: dirRows[0].regime,
         intensity: intensity == null ? 0 : (Math.round(intensity * 1000) / 1000)
       };
+      // A climate forced from the admin panel is the climate players are in.
+      const settings = await adminSettings.loadAdminSettings(client);
+      const forced = adminSettings.regimeSpanAt(settings, adminSettings.marketNowMs(settings, nowDate.getTime()));
+      if (forced !== null) {
+        director = { regime: forced.regime, intensity: Math.round(forced.intensity * 1000) / 1000 };
+      }
     }
 
     // Active non-retired catalogue belonging to this world (via state row).

@@ -2156,7 +2156,19 @@ async function verifyPersistentCoinEvents(q, problems) {
   // only changes at event boundaries, so measuring at each event's
   // starts_at is exact for all three counts. Caps are validated config
   // constants passed as bound parameters, never interpolated.
-  const eventCaps = resolveSimulationConfig().persistentEvents;
+  const eventCaps = { ...resolveSimulationConfig().persistentEvents };
+  // The admin panel may have raised the caps; history is judged against the
+  // largest cap that was ever in force, not only the built-in one.
+  const adminReg = await q(`SELECT to_regclass('public.admin_settings') AS reg`);
+  if (adminReg.rows[0].reg) {
+    const { rows } = await q(`SELECT (settings->>'eventCapHighWater')::int AS cap FROM admin_settings WHERE id = 1`);
+    const cap = rows.length === 0 ? null : rows[0].cap;
+    if (cap !== null) {
+      eventCaps.maxActivePerCoin = Math.max(eventCaps.maxActivePerCoin, cap);
+      eventCaps.maxActivePositivePerCoin = Math.max(eventCaps.maxActivePositivePerCoin, cap - 1);
+      eventCaps.maxActiveNegativePerCoin = Math.max(eventCaps.maxActiveNegativePerCoin, cap - 1);
+    }
+  }
   const overCap = await q(
     `SELECT count(*)::int AS n FROM (
        SELECT e1.event_id

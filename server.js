@@ -4,6 +4,7 @@ const logger = require('./utils/logger');
 const persistentBotWorker = require('./game/persistentBotWorker');
 const persistentReplacementWorker = require('./game/persistentReplacementWorker');
 const marketSimulator = require('./models/market-simulator');
+const { startAdminServer } = require('./admin/adminServer');
 
 // Top-level production JWT check (executes on require, before any listen or startServer).
 // Mirrors the root cause: prod only loads .env.production; sign+verify must share secret or protected routes 401.
@@ -25,6 +26,7 @@ const SHUTDOWN_TIMEOUT_MS = 10000;
 // listener, worker, or timer; startServer() must be called explicitly (the
 // production bootstrap does so via the require.main guard at the bottom).
 let httpServer = null;
+let adminServer = null;
 let shutdownPromise = null;
 
 // Test database connection before starting server
@@ -61,6 +63,7 @@ const startServer = async (port = PORT) => {
         // configured delay. DB locks + durable counters make multi-process
         // wakeups idempotent; the worker never merges/deploys anything.
         persistentReplacementWorker.start();
+        adminServer = startAdminServer();
       }
       console.log('Express server started successfully');
       console.log(`Server is running on port ${port}`);
@@ -119,6 +122,16 @@ const shutdown = (signal = 'unknown') => {
     }
 
     // 2. Stop accepting new HTTP work and drain in-flight requests.
+    if (adminServer) {
+      const closing = adminServer;
+      adminServer = null;
+      await new Promise((resolve) => {
+        if (!closing.listening) return resolve();
+        closing.close(() => resolve());
+        closing.closeAllConnections();
+      });
+    }
+
     if (httpServer) {
       await new Promise((resolve) => {
         if (!httpServer.listening) return resolve();

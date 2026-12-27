@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Coins admin</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="admin.css">
+</head>
+<body>
+<form id="login" hidden>
+  <h1>Coins admin</h1>
+  <label for="password">Admin password</label>
+  <input id="password" type="password" autocomplete="current-password" required>
+  <button class="primary">Log in</button>
+</form>
+
+<div id="app" hidden>
+  <header>
+    <h1>Coins admin</h1>
+    <p id="status" role="status"></p>
+    <button id="pause"></button>
+    <button id="logout" class="quiet">Log out</button>
+  </header>
+  <main>
+    <section aria-labelledby="h-coins">
+      <h2 id="h-coins">Coins</h2>
+      <p class="hint">A price you set is the new starting point; the market carries on moving from there.</p>
+      <div class="scroll"><table>
+        <thead><tr><th>Coin</th><th class="num">Price</th><th class="num">Base</th><th class="num">Events</th><th>Role</th><th>Set price</th><th>Set base</th></tr></thead>
+        <tbody id="coins"></tbody>
+      </table></div>
+      <p id="dead" class="hint"></p>
+      <div class="row">
+        <button id="save-roles" class="primary" disabled>Save roles</button>
+        <label class="check"><input type="checkbox" id="autoRoles"> Director also picks its own golden and demon coins</label>
+      </div>
+      <div class="row">
+        <button id="reset-base">Reset all to base price</button>
+        <span class="group">
+          <label>Lowest £<input id="rand-min" type="number" step="any" min="0.0001" value="0.10"></label>
+          <label>Highest £<input id="rand-max" type="number" step="any" min="0.0001" value="50"></label>
+          <label class="check"><input type="checkbox" id="rand-base"> Make these the base prices</label>
+          <button id="randomise">Set random prices</button>
+        </span>
+      </div>
+    </section>
+
+    <section aria-labelledby="h-director">
+      <h2 id="h-director">Director</h2>
+      <p id="director-now"></p>
+      <form id="director-form" class="fields">
+        <label>Mode<select id="mode">
+          <option value="">Automatic</option><option value="NORMAL">Normal: no interventions</option>
+          <option value="BOOM">Boom: push prices up</option><option value="BUST">Bust: push prices down</option>
+          <option value="RESCUE">Rescue: support prices</option></select></label>
+        <label>Strength<span class="slider"><input id="mode-intensity" type="range" min="0" max="100" value="70"><output></output></span></label>
+        <label>For how long<select id="mode-minutes"><option value="">Until I change it</option><option value="10">10 minutes</option><option value="30">30 minutes</option><option value="60">1 hour</option><option value="360">6 hours</option></select></label>
+        <button class="primary">Apply mode</button>
+      </form>
+      <p id="climate-now"></p>
+      <form id="climate-form" class="fields">
+        <label>Climate<select id="climate">
+          <option value="">Automatic</option><option value="GOLDEN_AGE">Golden age</option><option value="BOOM">Boom</option>
+          <option value="BULL">Bull</option><option value="BEAR">Bear</option><option value="BUST">Bust</option><option value="RECESSION">Recession</option></select></label>
+        <label>Strength<span class="slider"><input id="climate-intensity" type="range" min="0" max="100" value="70"><output></output></span></label>
+        <button class="primary">Apply climate</button>
+      </form>
+      <p class="hint">Mode is the minute-to-minute push. Climate is the long-run trend, and reaches each coin at its next price cycle.</p>
+    </section>
+
+    <section aria-labelledby="h-speed">
+      <h2 id="h-speed">Speed and events</h2>
+      <form id="settings-form" class="fields">
+        <label>Market speed<select id="speed"></select><small>How fast prices move through their ups and downs.</small></label>
+        <label>Update prices every<select id="tick"></select><small>Shorter intervals fill price history faster.</small></label>
+        <label>Most events per coin<select id="max-events"></select><small>Active at the same time.</small></label>
+        <label>Usual events each side<select id="base-events"></select><small>Good and bad events a coin normally carries, up to the limit.</small></label>
+        <label class="check"><input type="checkbox" id="deaths"> Coins can die</label>
+        <button class="primary">Save</button>
+      </form>
+      <p class="hint">Faster markets also kill weak coins sooner, and the supply of replacement coins is limited. Turn deaths off if you run at high speed.</p>
+    </section>
+
+    <section aria-labelledby="h-users">
+      <h2 id="h-users">Players and bots</h2>
+      <div class="row"><label class="grow">Search<input id="search" type="search"></label>
+        <button id="reset-players">Reset all players</button><button id="reset-bots">Reset all bots</button></div>
+      <div class="scroll"><table>
+        <thead><tr><th>User</th><th class="num">Cash</th><th class="num">Holdings</th><th class="num">Debt</th><th>Status</th><th></th></tr></thead>
+        <tbody id="users"></tbody>
+      </table></div>
+    </section>
+
+    <section aria-labelledby="h-reset">
+      <h2 id="h-reset">History and market reset</h2>
+      <p id="history-now"></p>
+      <div class="row"><button id="clear-price" class="danger">Clear price history</button><button id="clear-market" class="danger">Clear market history</button></div>
+      <form id="reset-form">
+        <h3>Reset the market</h3>
+        <p class="hint">Gives live coins fresh prices, removes all coin events and restarts the Director. Dead coins stay dead, and your speed, role and Director settings are kept.</p>
+        <div class="row">
+          <label>Prices<select id="reset-prices"><option value="base">Base prices</option><option value="random">Random, using the range above</option></select></label>
+          <label class="check"><input type="checkbox" id="reset-ph" checked> Clear price history</label>
+          <label class="check"><input type="checkbox" id="reset-mh" checked> Clear market history</label>
+          <label class="check"><input type="checkbox" id="reset-pl"> Reset players</label>
+          <label class="check"><input type="checkbox" id="reset-bo"> Reset bots</label>
+        </div>
+        <button class="danger">Reset market</button>
+      </form>
+    </section>
+
+    <section aria-labelledby="h-log">
+      <h2 id="h-log">Recent admin changes</h2>
+      <ul id="audit"></ul>
+    </section>
+  </main>
+</div>
+
+<dialog id="confirm"><form method="dialog">
+  <h2 id="confirm-title"></h2><p id="confirm-text"></p>
+  <label id="confirm-word-label">Type RESET to confirm<input id="confirm-word" autocomplete="off"></label>
+  <div class="row end"><button value="cancel" formnovalidate>Cancel</button><button id="confirm-ok" value="ok" class="danger"></button></div>
+</form></dialog>
+
+<dialog id="user-dialog"><form id="user-form">
+  <h2 id="user-title"></h2>
+  <div class="fields stack">
+    <label class="human">Username<input id="u-name" maxlength="50"></label>
+    <label class="human">Email<input id="u-email" type="email" maxlength="100"></label>
+    <label class="human">New password<input id="u-password" type="password" autocomplete="new-password" minlength="8" placeholder="Leave blank to keep"></label>
+    <label>Cash £<input id="u-cash" type="number" min="0" step="0.01"></label>
+    <label class="check human"><input type="checkbox" id="u-disabled"> Block this player from logging in</label>
+  </div>
+  <div class="row end"><button type="button" id="u-delete" class="danger human">Delete player</button><button type="button" id="u-reset">Reset account</button>
+  <button type="button" id="u-cancel">Cancel</button><button class="primary">Save</button></div>
+</form></dialog>
+<div id="toast" role="alert" hidden></div>
+<script src="admin.js"></script>
+</body>
+</html>

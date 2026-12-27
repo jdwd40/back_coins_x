@@ -68,7 +68,7 @@ const marketDirector = require('../game/marketDirector');
 const pricingCheckpointModel = require('./pricingCheckpoint.model');
 const coinStateModel = require('./marketCoinState.model');
 const directorStateModel = require('./marketDirectorState.model');
-const { resolveSimulationConfig } = require('../game/simulationConfig');
+const adminSettings = require('../game/adminSettings');
 const persistentCoinDeath = require('../game/persistentCoinDeath');
 const persistentCoinEventDomain = require('../game/persistentCoinEventDomain');
 const persistentCoinEventRuntime = require('../game/persistentCoinEventRuntime');
@@ -144,6 +144,7 @@ class MarketSimulator {
   constructor() {
     this.priceUpdateInterval = 30000;  // 30 seconds
     this.updateIntervalId = null;
+    this.batchInFlight = null;
     this.isRunning = false;
     // Observability for GET /api/market/status only; never pricing state.
     this.lastBatch = null;
@@ -213,37 +214,33 @@ class MarketSimulator {
       return;
     }
 
-    const startUpdateInterval = () => {
-      this.updateIntervalId = setInterval(async () => {
-        try {
-          await this.updateAllPrices();
-        } catch (error) {
-          logger.error('[MARKET] Error in price update interval:', error);
-          clearInterval(this.updateIntervalId);
-          this.updateIntervalId = null;
+    this.runScheduledBatch();
+    this.scheduleUpdates();
+  }
 
-          if (this.isRunning) {
-            logger.log('[MARKET] Attempting recovery in 5 seconds...');
-            setTimeout(() => {
-              if (this.isRunning) {
-                logger.log('[MARKET] Restarting price updates...');
-                startUpdateInterval();
-              } else {
-                logger.log('[MARKET] Recovery aborted - market is stopped');
-              }
-            }, 5000);
-          } else {
-            logger.log('[MARKET] Market stopped due to error');
-          }
-        }
-      }, this.priceUpdateInterval);
-    };
+  scheduleUpdates() {
+    this.updateIntervalId = setInterval(() => this.runScheduledBatch(), this.priceUpdateInterval);
+  }
 
-    this.updateAllPrices().catch(error => {
-      logger.error('[MARKET] Error in initial price update:', error);
-    });
+  // Timer entry point: batches never overlap, however short the interval.
+  // updateAllPrices logs and rolls back its own failures, so the next wakeup
+  // is always the retry.
+  runScheduledBatch() {
+    if (this.batchInFlight) return this.batchInFlight;
+    this.batchInFlight = this.updateAllPrices()
+      .catch((error) => logger.error('[MARKET] Error in price update interval:', error))
+      .finally(() => { this.batchInFlight = null; });
+    return this.batchInFlight;
+  }
 
-    startUpdateInterval();
+  // Admin panel: change the cadence, rescheduling only when it really changed.
+  setUpdateInterval(ms) {
+    if (ms === null || ms === this.priceUpdateInterval) return;
+    this.priceUpdateInterval = ms;
+    if (this.updateIntervalId) {
+      clearInterval(this.updateIntervalId);
+      this.scheduleUpdates();
+    }
   }
 
   // Update prices for all live coins from the persistent world.
@@ -266,7 +263,6 @@ class MarketSimulator {
       // and the batch aborts before any write; the world is provisioned
       // explicitly, never fabricated mid-batch.
       const world = await persistentWorld.resolveActiveWorld(db);
-      const config = resolveSimulationConfig();
 
       client = await db.getClient();
       await client.query('BEGIN');
@@ -285,6 +281,22 @@ class MarketSimulator {
       // can deadlock against them.
       const result = await client.query('SELECT coin_id, current_price, cycle_baseline_price, retired FROM coins ORDER BY coin_id FOR UPDATE');
       const coins = result.rows;
+
+      // Admin panel settings, read under the coin locks: every admin change
+      // takes the same locks first, so a batch sees one consistent version.
+      const settings = await adminSettings.loadAdminSettings(client);
+      if (settings.paused) {
+        await client.query('ROLLBACK');
+        this.lastBatch = { trend: this.lastBatch?.trend || 'STABLE', at: new Date(batchNowMs) };
+        this.setUpdateInterval(settings.tickIntervalMs);
+        return;
+      }
+      const config = adminSettings.engineConfig(settings);
+      // Pricing, condition and macro climate run on the market clock (equal
+      // to the batch instant at normal speed); everything else is real time.
+      const marketNowMs = adminSettings.marketNowMs(settings, batchNowMs);
+      const wrapProvider = (provider) => adminSettings.wrapDirectorProvider(provider, settings, config);
+      const historyFloor = (coinId) => adminSettings.historyFloorMs(settings, coinId);
 
       // The persistent committed state for this world, locked inside the
       // batch transaction. Missing coin rows mean "first batch for this
@@ -319,7 +331,9 @@ class MarketSimulator {
         nowMs: batchNowMs,
         db: client,
         config,
-        world
+        world,
+        override: adminSettings.activeDirectorOverride(settings, batchNowMs),
+        observationOptions: { marketNowMs, wrapProvider, historyFloor }
       });
       const directorDecision = directorEval.state;
       const directorObservation = directorEval.observation;
@@ -346,10 +360,15 @@ class MarketSimulator {
           summaryCode: decisionHistoryModel.summaryCodeForReason(directorDecision.reason)
         });
       }
-      const eventPlan = planAdaptiveEventTargets({
+      // Events switched off: zero targets, so running events simply expire.
+      const eventPlan = settings.maxEventsPerCoin === 0 ? directorObservation.coins.map(({ coinId }) => ({
+        coinId, targetPositive: 0, targetNegative: 0, role: null, reason: 'events disabled by admin'
+      })) : planAdaptiveEventTargets({
         decision: directorDecision,
         observation: directorObservation,
-        config
+        config,
+        roles: adminSettings.effectiveRoles(settings, directorDecision, batchNowMs),
+        baseEventsPerSide: settings.baseEventsPerSide
       });
       const activeEventsByCoin = await persistentCoinEventRuntime.reconcilePersistentCoinEvents(client, {
         world,
@@ -366,23 +385,24 @@ class MarketSimulator {
       // resume re-derives and bit-verifies the pure chain values). Every
       // batch rebuilds this provider from the database alone — the writer
       // holds NO in-memory pricing state across batches.
-      const directorProvider = marketDirector.createMarketDirectorProvider({
+      const directorProvider = wrapProvider(marketDirector.createMarketDirectorProvider({
         seed: world.seed,
         originMs: world.epochStartedAtMs,
         cursor: committedDirector
           ? marketDirector.resumeDirectorCursor({ seed: world.seed, state: committedDirector, config })
           : null,
         config
-      });
+      }));
       const marketContext = {
         seed: world.seed,
         originMs: world.epochStartedAtMs,
-        nowMs: batchNowMs,
+        nowMs: marketNowMs,
         environment: directorProvider,
         config
       };
 
-      const windowMs = config.persistent.condition.recentReturnWindowMs;
+      // The condition's return window is market time over real-time history.
+      const windowMs = config.persistent.condition.recentReturnWindowMs / settings.speed;
       const batchInstant = new Date(batchNowMs).toISOString();
 
       let totalMarketValue = 0;
@@ -452,7 +472,7 @@ class MarketSimulator {
           coinId: coin.coin_id,
           archetypeId: coinState.archetype,
           originMs: world.epochStartedAtMs,
-          nowMs: batchNowMs,
+          nowMs: marketNowMs,
           structuralReference: coinState.structuralReference,
           environment: directorProvider,
           eventModifier,
@@ -472,12 +492,12 @@ class MarketSimulator {
             WHERE coin_id = $1 AND created_at >= $2 AND price > 0
               AND ${PERSISTENT_PH}
             ORDER BY created_at ASC LIMIT 1`,
-          [coin.coin_id, new Date(batchNowMs - windowMs).toISOString()]
+          [coin.coin_id, new Date(Math.max(batchNowMs - windowMs, historyFloor(coin.coin_id) ?? -Infinity)).toISOString()]
         );
         const windowOpen = windowOpenRows.rows.length > 0 ? parseFloat(windowOpenRows.rows[0].price) : newPrice;
         const recentLogReturn = windowOpen > 0 ? Math.log(newPrice / windowOpen) : 0;
-        const elapsedMs = storedCheckpoint ? batchNowMs - storedCheckpoint.checkpointMs : 0;
-        const envNow = directorProvider.environmentAt(batchNowMs);
+        const elapsedMs = storedCheckpoint ? marketNowMs - storedCheckpoint.checkpointMs : 0;
+        const envNow = directorProvider.environmentAt(marketNowMs);
         const drawdown = persistentPricing.computePeakDrawdown(coinState.peakReference, newPrice);
         const logCommittedDamage = Math.log(detail.committedDamageFactor);
 
@@ -512,7 +532,7 @@ class MarketSimulator {
           coinId: coin.coin_id,
           archetypeId: coinState.archetype,
           originMs: world.epochStartedAtMs,
-          nowMs: batchNowMs,
+          nowMs: marketNowMs,
           reference: coinState.structuralReference,
           environment: directorProvider,
           stored: storedCheckpoint,
@@ -545,7 +565,7 @@ class MarketSimulator {
           config
         });
 
-        if (deathDecision.shouldDie) {
+        if (deathDecision.shouldDie && settings.deathsEnabled) {
           await persistentCoinDeath.applyAuthoritativePersistentDeath(client, {
             coinId: coin.coin_id,
             worldId: world.worldId,
@@ -591,9 +611,14 @@ class MarketSimulator {
         const lookbackRows = await client.query(
           `SELECT price FROM price_history
             WHERE coin_id = $1 AND created_at <= $2 AND price > 0
+              AND created_at >= COALESCE($3::timestamptz, '-infinity')
               AND ${PERSISTENT_PH}
             ORDER BY created_at DESC LIMIT 1`,
-          [coin.coin_id, new Date(batchNowMs - marketDomain.PUBLIC_SIGNAL_LOOKBACK_MS).toISOString()]
+          [
+            coin.coin_id,
+            new Date(batchNowMs - marketDomain.PUBLIC_SIGNAL_LOOKBACK_MS).toISOString(),
+            historyFloor(coin.coin_id) === null ? null : new Date(historyFloor(coin.coin_id)).toISOString()
+          ]
         );
         if (lookbackRows.rows.length > 0) {
           const previousPrice = parseFloat(lookbackRows.rows[0].price);
@@ -607,7 +632,7 @@ class MarketSimulator {
       // checkpoint). Replay-safe: the cursor is a pure function of the
       // deterministic chain, so re-committing the same values is a no-op
       // write.
-      const located = directorProvider.regimeAt(batchNowMs);
+      const located = directorProvider.regimeAt(marketNowMs);
       await directorStateModel.upsertDirectorState(client, {
         worldId: world.worldId,
         regime: located.regime,
@@ -627,6 +652,7 @@ class MarketSimulator {
 
       await client.query('COMMIT');
       this.lastBatch = { trend, at: new Date(batchNowMs) };
+      this.setUpdateInterval(settings.tickIntervalMs);
     } catch (error) {
       if (client) {
         try { await client.query('ROLLBACK'); } catch (_) {}

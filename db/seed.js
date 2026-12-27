@@ -19,6 +19,9 @@ const seed = async (shouldEnd = false) => {
     console.log('📦 Dropping existing tables...');
     // Drop existing tables and sequences
     await db.query(`
+      DROP TABLE IF EXISTS "admin_settings" CASCADE;
+      DROP TABLE IF EXISTS "admin_credentials" CASCADE;
+      DROP TABLE IF EXISTS "admin_audit_log" CASCADE;
       DROP TABLE IF EXISTS "price_history_rollups" CASCADE;
       DROP TABLE IF EXISTS "price_history" CASCADE;
       DROP TABLE IF EXISTS "market_history" CASCADE;
@@ -413,6 +416,13 @@ const seed = async (shouldEnd = false) => {
       'utf8'
     );
     await db.query(persistentBotHeartbeatMigration);
+
+    console.log('📦 Applying admin control migration (db/migrations/034_create_admin_control.sql)...');
+    const adminControlMigration = require('fs').readFileSync(
+      require('path').join(__dirname, 'migrations', '034_create_admin_control.sql'),
+      'utf8'
+    );
+    await db.query(adminControlMigration);
 
     console.log('📦 Inserting coins data...');
     // Insert coins data

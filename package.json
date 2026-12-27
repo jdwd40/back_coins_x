@@ -18,6 +18,7 @@
     "provision:persistent-world": "node db/provision-persistent-world.js",
     "simulate:checkpoint-horizon": "node simulation/checkpointHorizon.js",
     "simulate:persistent-horizon": "node simulation/persistentHorizon.js",
+    "admin:set-password": "node scripts/set-admin-password.js",
     "clear-price-history": "node clear-price-history.js",
     "simulate:stage9": "node simulation/stage9Horizon.js"
   },

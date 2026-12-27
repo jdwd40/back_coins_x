@@ -192,6 +192,8 @@ function computeCommittedPersistentCoinSignal({
   archetypeId,
   originMs,
   nowMs,
+  // The pricing engine's instant on the market clock (admin speed control).
+  marketNowMs = nowMs,
   structuralReference,
   condition = 0,
   environment = NEUTRAL_ENVIRONMENT,
@@ -215,7 +217,7 @@ function computeCommittedPersistentCoinSignal({
   const checkpointMs = checkpoint && Number.isFinite(Number(checkpoint.checkpointMs))
     ? Number(checkpoint.checkpointMs)
     : null;
-  const phaseMs = checkpointMs !== null && checkpointMs > nowMs ? checkpointMs : nowMs;
+  const phaseMs = checkpointMs !== null && checkpointMs > marketNowMs ? checkpointMs : marketNowMs;
   const current = persistentPricing.computePersistentPrice({
     seed, coinId, archetypeId, originMs, structuralReference,
     environment, eventModifier, pressureModifier, checkpoint, config,

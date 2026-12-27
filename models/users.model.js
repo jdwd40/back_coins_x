@@ -88,6 +88,11 @@ exports.authenticateUser = async (email, password) => {
       throw new Error('Invalid credentials');
     }
 
+    // Disabled from the admin panel: same answer as a wrong password.
+    if (user.disabled_at) {
+      throw new Error('Invalid credentials');
+    }
+
     // For test environment, accept 'password123' directly
     const isValidPassword = process.env.NODE_ENV === 'test' 
       ? password === 'password123'
@@ -103,7 +108,7 @@ exports.authenticateUser = async (email, password) => {
       { expiresIn: '24h' }
     );
     
-    const { password_hash, ...userWithoutPassword } = user;
+    const { password_hash, disabled_at, ...userWithoutPassword } = user;
     return { user: userWithoutPassword, token };
   } catch (err) {
     logger.error('Error authenticating user:', err);
@@ -135,6 +140,14 @@ exports.selectUserById = async (user_id) => {
     logger.error('Error selecting user by ID:', err);
     throw err;
   }
+};
+
+/**
+ * Whether the admin panel has disabled this account
+ */
+exports.isUserDisabled = async (user_id) => {
+  const { rows } = await db.query('SELECT disabled_at FROM users WHERE user_id = $1', [user_id]);
+  return rows.length > 0 && rows[0].disabled_at !== null;
 };
 
 /**

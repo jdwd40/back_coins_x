@@ -32,6 +32,7 @@ const persistentPricing = require('./persistentPricing');
 const { NEUTRAL_ENVIRONMENT } = require('./marketEnvironment');
 const coinStateModel = require('../models/marketCoinState.model');
 const checkpointModel = require('../models/pricingCheckpoint.model');
+const adminSettings = require('./adminSettings');
 
 class PersistentReplacementRuntimeError extends Error {
   constructor(message) {
@@ -88,6 +89,7 @@ async function reconcilePersistentReplacements({
     // market writer, avoiding lock-order inversion.
     await client.query('LOCK TABLE coins IN EXCLUSIVE MODE');
     const world = await persistentWorld.resolveActiveWorld(client);
+    const settings = await adminSettings.loadAdminSettings(client);
 
     const { rows: coinRows } = await client.query(
       'SELECT coin_id, retired FROM coins ORDER BY coin_id FOR UPDATE'
@@ -245,12 +247,14 @@ async function reconcilePersistentReplacements({
       // instant, rather than walking the replacement from the world's epoch.
       // Subsequent writer ticks resume from this checkpoint, so a coin added
       // months into a persistent world still has bounded first-tick work.
+      // Checkpoints live on the market clock (admin speed control).
+      const marketNowMs = adminSettings.marketNowMs(settings, effectiveNowMs);
       const checkpoint = persistentPricing.extractPersistentCheckpoint({
         seed: world.seed,
         coinId: validated.coinId,
         archetypeId: validated.archetype,
-        originMs: effectiveNowMs,
-        nowMs: effectiveNowMs,
+        originMs: marketNowMs,
+        nowMs: marketNowMs,
         reference: validated.startingPrice,
         environment: NEUTRAL_ENVIRONMENT
       });

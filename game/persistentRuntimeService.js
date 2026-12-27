@@ -86,6 +86,7 @@ const eventsModel = require('../models/persistentCoinEvents.model');
 const decisionHistoryModel = require('../models/directorDecisionHistory.model');
 const heartbeatModel = require('../models/persistentBotHeartbeat.model');
 const { resolveSimulationConfig } = require('./simulationConfig');
+const adminSettings = require('./adminSettings');
 const { DEFAULT_BOT_TICK_INTERVAL_MS, resolvePersistentBotTickLimits } = require('./botConfig');
 
 // The staleness scale for the public heartbeat. A malformed bot interval
@@ -262,7 +263,19 @@ async function getPersistentRuntime({ queryable = db, config = resolveSimulation
 
     let director = null;
     if (control !== null) {
-      const roles = projectRoles(control, rosterIds, snapshotMs);
+      const settings = await adminSettings.loadAdminSettings(client);
+      const effective = adminSettings.effectiveRoles(settings, control, snapshotMs);
+      // The single id/expiry pairs are the Director's own pick. Hide one the
+      // admin has switched off or taken over: its expiry would be wrong.
+      const directorOwns = (coinId) => settings.autoRoles && !settings.roles.some(
+        (r) => r.coinId === coinId && (r.untilMs === null || r.untilMs > snapshotMs)
+      );
+      const roles = projectRoles({
+        goldenCoinId: directorOwns(control.goldenCoinId) ? control.goldenCoinId : null,
+        goldenExpiresAt: control.goldenExpiresAt,
+        demonCoinId: directorOwns(control.demonCoinId) ? control.demonCoinId : null,
+        demonExpiresAt: control.demonExpiresAt
+      }, rosterIds, snapshotMs);
       const projected = projectDecision({
         mode: control.mode,
         direction: control.direction,
@@ -283,6 +296,13 @@ async function getPersistentRuntime({ queryable = db, config = resolveSimulation
         demonExpiresAt: roles.demon.expiresAt,
         recentDecisions: history.map((decision) => projectDecision(decision))
       };
+      // Published only while the admin controls roles: the player frontend
+      // rejects unknown fields, so the default payload must not change.
+      if (adminSettings.hasRoleControl(settings, snapshotMs)) {
+        const live = (ids) => [...ids].filter((id) => rosterIds.has(id)).sort((a, b) => a - b);
+        director.goldenCoinIds = live(effective.golden);
+        director.demonCoinIds = live(effective.demon);
+      }
     }
 
     if (ownsConnection) {

@@ -73,12 +73,60 @@ function assertPreResolvedWorld(world) {
   return world;
 }
 
+// Admin panel: a forced Director mode is committed through the same control
+// state, cursor and history as the Director's own decisions, in windows of at
+// most this long, so a release takes effect without a stale window lingering.
+const ADMIN_WINDOW_MS = 10 * 60 * 1000;
+const ADMIN_REASON = 'admin override';
+
+function sameRoles(a, b) {
+  const ms = (v) => (v === null || v === undefined ? null : new Date(v).getTime());
+  return (a.goldenCoinId ?? null) === (b.goldenCoinId ?? null) && (a.demonCoinId ?? null) === (b.demonCoinId ?? null)
+    && ms(a.goldenExpiresAt) === ms(b.goldenExpiresAt) && ms(a.demonExpiresAt) === ms(b.demonExpiresAt);
+}
+
+function applyAdminOverride({ committed, evaluated, override, nowMs }) {
+  const intensity = override.mode === 'NORMAL' ? 0 : override.intensity;
+  if (committed !== null && committed.reason === ADMIN_REASON && committed.mode === override.mode
+      && committed.intensity === intensity && nowMs < new Date(committed.endsAt).getTime()
+      && sameRoles(committed, evaluated)) {
+    return { state: committed, changed: false };
+  }
+  const direction = override.mode === 'BUST' ? 'NEGATIVE' : 'POSITIVE';
+  const endMs = Math.min(nowMs + ADMIN_WINDOW_MS, override.untilMs === null ? Infinity : override.untilMs);
+  return {
+    state: {
+      ...evaluated,
+      mode: override.mode,
+      direction,
+      intensity,
+      startedAt: new Date(nowMs).toISOString(),
+      endsAt: new Date(endMs).toISOString(),
+      decisionIndex: committed === null ? 0 : committed.decisionIndex + 1,
+      reason: ADMIN_REASON,
+      lastSwingDirection: override.mode === 'NORMAL' ? evaluated.lastSwingDirection ?? null : direction
+    },
+    changed: true
+  };
+}
+
+// A released override ends now, not at the end of its committed window.
+function endReleasedOverride(committed, nowMs) {
+  if (committed === null || committed.reason !== ADMIN_REASON) return committed;
+  const startMs = new Date(committed.startedAt).getTime();
+  if (new Date(committed.endsAt).getTime() <= nowMs || startMs >= nowMs) return committed;
+  return { ...committed, endsAt: new Date(nowMs).toISOString() };
+}
+
 async function runAdaptiveDirectorEvaluation({
   nowMs,
   db: queryable = defaultDb,
   config = resolveSimulationConfig(),
   persist = control.upsertDirectorControlState,
-  world = null
+  world = null,
+  // Admin panel inputs; the defaults leave the Director fully autonomous.
+  override = null,
+  observationOptions = {}
 } = {}) {
   const effectiveNowMs = nowMs === undefined ? Date.now() : nowMs;
   if (typeof effectiveNowMs !== 'number' || !Number.isFinite(effectiveNowMs)) {
@@ -95,15 +143,19 @@ async function runAdaptiveDirectorEvaluation({
   const observation = await buildAdaptiveDirectorObservation(queryable, {
     world: resolvedWorld,
     nowMs: effectiveNowMs,
-    config
+    config,
+    ...observationOptions
   });
-  const { state, changed } = evaluateAdaptiveDirectorDecision({
+  const evaluation = evaluateAdaptiveDirectorDecision({
     worldSeed: resolvedWorld.seed,
     nowMs: effectiveNowMs,
-    controlState: committed,
+    controlState: override ? committed : endReleasedOverride(committed, effectiveNowMs),
     observation,
     config
   });
+  const { state, changed } = override
+    ? applyAdminOverride({ committed, evaluated: evaluation.state, override, nowMs: effectiveNowMs })
+    : evaluation;
   const fullState = { ...state, worldId: resolvedWorld.worldId };
 
   try {

@@ -211,7 +211,7 @@ function reduceSnapshot({ coinRows, tickRows, deathRows, replacementRows, macro,
   };
 }
 
-async function buildWithClient(client, { world, nowMs, config }) {
+async function buildWithClient(client, { world, nowMs, config, marketNowMs, wrapProvider, historyFloor }) {
   const dc = config.directorControl;
   const worldId = Number(world.worldId);
   const nowIso = new Date(nowMs).toISOString();
@@ -283,18 +283,21 @@ async function buildWithClient(client, { world, nowMs, config }) {
       : null,
     config
   });
-  const located = provider.regimeAt(nowMs);
+  const located = provider.regimeAt(marketNowMs);
 
   return reduceSnapshot({
     coinRows,
-    tickRows,
+    tickRows: tickRows.filter((tick) => {
+      const floor = historyFloor(Number(tick.coin_id));
+      return floor === null || new Date(tick.created_at).getTime() >= floor;
+    }),
     deathRows,
     replacementRows,
     macro: {
       regime: located.regime,
       regimeIndex: located.regimeIndex,
       intensity: located.intensity,
-      environment: provider.environmentAt(nowMs)
+      environment: wrapProvider(provider).environmentAt(marketNowMs)
     },
     nowMs,
     world,
@@ -306,7 +309,13 @@ async function buildWithClient(client, { world, nowMs, config }) {
 // instant. Pool input: one REPEATABLE READ READ ONLY snapshot transaction
 // on a single client. Client input: participates in the caller's
 // transaction.
-async function buildAdaptiveDirectorObservation(queryable, { world, nowMs, config = resolveSimulationConfig() } = {}) {
+// Admin panel inputs (all default to no effect): marketNowMs is the macro
+// climate instant on the market clock, wrapProvider overlays a forced climate
+// and historyFloor(coinId) hides ticks from before an admin price change.
+async function buildAdaptiveDirectorObservation(queryable, {
+  world, nowMs, config = resolveSimulationConfig(),
+  marketNowMs = nowMs, wrapProvider = (provider) => provider, historyFloor = () => null
+} = {}) {
   requireWorld(world);
   const now = requireFiniteNow(nowMs);
   if (!config || !config.directorControl) {
@@ -316,7 +325,7 @@ async function buildAdaptiveDirectorObservation(queryable, { world, nowMs, confi
     const client = await queryable.getClient();
     try {
       await client.query('BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      const observation = await buildWithClient(client, { world, nowMs: now, config });
+      const observation = await buildWithClient(client, { world, nowMs: now, config, marketNowMs, wrapProvider, historyFloor });
       await client.query('COMMIT');
       return observation;
     } catch (error) {
@@ -326,7 +335,7 @@ async function buildAdaptiveDirectorObservation(queryable, { world, nowMs, confi
       client.release();
     }
   }
-  return buildWithClient(queryable, { world, nowMs: now, config });
+  return buildWithClient(queryable, { world, nowMs: now, config, marketNowMs, wrapProvider, historyFloor });
 }
 
 module.exports = {

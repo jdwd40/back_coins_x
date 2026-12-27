@@ -72,7 +72,11 @@ function macroNudge(bias) {
 function planAdaptiveEventTargets({
   decision,
   observation,
-  config = resolveSimulationConfig()
+  config = resolveSimulationConfig(),
+  // Admin controls: the full golden/demon sets (default: the decision's own
+  // single pair) and how many events each side normally carries.
+  roles = null,
+  baseEventsPerSide = 1
 } = {}) {
   assertDecision(decision);
   if (!observation || typeof observation !== 'object' || !Array.isArray(observation.coins)) {
@@ -99,6 +103,9 @@ function planAdaptiveEventTargets({
   const goldenId = decision.goldenCoinId === null || decision.goldenCoinId === undefined ? null : Number(decision.goldenCoinId);
   const demonId = decision.demonCoinId === null || decision.demonCoinId === undefined ? null : Number(decision.demonCoinId);
 
+  const goldenIds = roles ? roles.golden : new Set(goldenId === null ? [] : [goldenId]);
+  const demonIds = roles ? roles.demon : new Set(demonId === null ? [] : [demonId]);
+
   const plan = [];
   for (const coin of observation.coins) {
     const coinId = Number(coin && coin.coinId);
@@ -106,18 +113,18 @@ function planAdaptiveEventTargets({
       throw new Error(`adaptive event plan coin id must be a positive integer; received ${String(coin && coin.coinId)}`);
     }
 
-    let positive = 1;
-    let negative = 1;
+    let positive = Math.min(baseEventsPerSide, posCap);
+    let negative = Math.min(baseEventsPerSide, negCap);
     const parts = [];
 
     if (decision.mode === 'BOOM') {
-      positive = 1 + Math.round(decision.intensity * (posCap - 1));
+      positive = Math.max(positive, 1 + Math.round(decision.intensity * (posCap - 1)));
       parts.push(`BOOM intensity ${decision.intensity.toFixed(2)}`);
     } else if (decision.mode === 'BUST') {
-      negative = 1 + Math.round(decision.intensity * (negCap - 1));
+      negative = Math.max(negative, 1 + Math.round(decision.intensity * (negCap - 1)));
       parts.push(`BUST intensity ${decision.intensity.toFixed(2)}`);
     } else if (decision.mode === 'RESCUE') {
-      positive = 1 + Math.round(decision.intensity * (posCap - 1));
+      positive = Math.max(positive, 1 + Math.round(decision.intensity * (posCap - 1)));
       parts.push(`RESCUE intensity ${decision.intensity.toFixed(2)}`);
     } else {
       parts.push('NORMAL baseline');
@@ -129,7 +136,7 @@ function planAdaptiveEventTargets({
       parts.push(`macro nudge ${posNudge >= 0 ? '+' : ''}${posNudge}/${negNudge >= 0 ? '+' : ''}${negNudge}`);
     }
 
-    const role = coinId === goldenId ? 'GOLDEN' : coinId === demonId ? 'DEMON' : null;
+    const role = goldenIds.has(coinId) ? 'GOLDEN' : demonIds.has(coinId) ? 'DEMON' : null;
     if (role === 'GOLDEN') {
       positive += 1;
       parts.push('golden positive bias');
@@ -153,6 +160,15 @@ function planAdaptiveEventTargets({
       else if (positive >= negative && positive > 1) positive -= 1;
       else if (negative > 1) negative -= 1;
       else break; // both at floor 1 and still over the cap: the floors cannot fit — the function throws loudly below
+    }
+    if (totalCap === 1) {
+      // One event per coin cannot hold both floors. The role, then the mode,
+      // picks the side; otherwise coins alternate so the market stays balanced.
+      const up = role !== null ? role === 'GOLDEN'
+        : decision.mode !== 'NORMAL' ? favoured === 'positive'
+          : (coinId + (decision.decisionIndex || 0)) % 2 === 0;
+      positive = up ? 1 : 0;
+      negative = up ? 0 : 1;
     }
     if (positive + negative > totalCap) {
       throw new Error(`adaptive event plan cannot satisfy the total cap ${totalCap} for coin ${coinId} within the per-direction floors`);

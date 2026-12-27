@@ -1,5 +1,5 @@
 const jwt = require('jsonwebtoken');
-const { selectUserById } = require('../models/users.model');
+const { selectUserById, isUserDisabled } = require('../models/users.model');
 const { getJwtSecret } = require('../utils/jwtSecret');
 
 exports.authenticateToken = async (req, res, next) => {
@@ -14,7 +14,7 @@ exports.authenticateToken = async (req, res, next) => {
     const decoded = jwt.verify(token, getJwtSecret());
     const user = await selectUserById(decoded.user_id);
 
-    if (!user) {
+    if (!user || await isUserDisabled(user.user_id)) {
       return res.status(401).json({ msg: 'Invalid token' });
     }
 
