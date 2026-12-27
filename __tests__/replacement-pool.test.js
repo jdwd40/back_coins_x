@@ -74,6 +74,14 @@ describe('replacement pool authored defaults', () => {
     expect(AUTHORED_REPLACEMENT_ROSTER.length).toBeGreaterThanOrEqual(10);
   });
 
+  test('no two authored coins share a name, and new ones are appended in id order', () => {
+    // Coins are told apart by name on the page and by the Freqdom announcer.
+    const names = AUTHORED_REPLACEMENT_ROSTER.map((entry) => entry.name.toLowerCase());
+    expect(new Set(names).size).toBe(names.length);
+    const ids = AUTHORED_REPLACEMENT_ROSTER.map((entry) => entry.coinId);
+    expect(ids).toEqual(ids.map((_, i) => 101 + i));
+  });
+
   test('historical reserved ids cover the live roster and retired legacy coins', () => {
     expect(HISTORICAL_RESERVED_COIN_IDS).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
     expect(getHistoricalReservedCoinIds()).toEqual(HISTORICAL_RESERVED_COIN_IDS);
