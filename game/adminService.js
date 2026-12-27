@@ -317,8 +317,11 @@ function resetAccounts({ who, cash } = {}) {
   });
 }
 
+// Lock order is coins -> accounts -> users: a trade holds its account while
+// its foreign keys lock the user, so nothing here may lock a user first.
 async function requireUser(client, userId) {
-  const { rows } = await client.query('SELECT user_id, username, is_bot FROM users WHERE user_id = $1 FOR UPDATE', [userId]);
+  await client.query('SELECT account_id FROM persistent_accounts WHERE user_id = $1 ORDER BY account_id FOR UPDATE', [userId]);
+  const { rows } = await client.query('SELECT user_id, username, is_bot FROM users WHERE user_id = $1', [userId]);
   if (rows.length === 0) throw new AdminInputError('That user does not exist.', 404);
   return rows[0];
 }
@@ -368,7 +371,6 @@ async function updateUser(userId, patch = {}) {
       const user = await requireUser(client, userId);
       // A bot is found by its roster username and never logs in.
       if (user.is_bot && keys.some((k) => k !== 'cash')) throw new AdminInputError('Only cash can be changed on a bot.');
-      if (sets.length > 0) await client.query(`UPDATE users SET ${sets.join(', ')}, updated_at = now() WHERE user_id = $1`, values);
       if (cash !== null) {
         const world = await persistentWorld.resolveActiveWorld(client);
         await client.query(
@@ -377,6 +379,7 @@ async function updateUser(userId, patch = {}) {
           [world.worldId, userId, PERSISTENT_STARTING_CASH, cash]
         );
       }
+      if (sets.length > 0) await client.query(`UPDATE users SET ${sets.join(', ')}, updated_at = now() WHERE user_id = $1`, values);
       await audit(client, 'user.update', { userId, username: user.username, ...patch, ...('password' in patch ? { password: 'changed' } : {}) });
     });
   } catch (err) {
@@ -424,7 +427,8 @@ async function getState() {
     const marketNowMs = adminSettings.marketNowMs(settings, nowMs);
     const id = [world.worldId];
     const { rows: control } = await client.query(
-      `SELECT mode, intensity, started_at, ends_at, reason, golden_coin_id, demon_coin_id
+      `SELECT mode, intensity, started_at, ends_at, reason,
+              golden_coin_id, golden_expires_at, demon_coin_id, demon_expires_at
          FROM director_control_state WHERE world_id = $1`, id);
     const { rows: climate } = await client.query('SELECT regime, intensity FROM market_director_state WHERE world_id = $1', id);
     const { rows: coins } = await client.query(
@@ -447,7 +451,8 @@ async function getState() {
     await client.query('COMMIT');
 
     const decision = control[0] ? {
-      goldenCoinId: control[0].golden_coin_id, demonCoinId: control[0].demon_coin_id
+      goldenCoinId: control[0].golden_coin_id, goldenExpiresAt: control[0].golden_expires_at,
+      demonCoinId: control[0].demon_coin_id, demonExpiresAt: control[0].demon_expires_at
     } : null;
     const roles = adminSettings.effectiveRoles(settings, decision, nowMs);
     const manual = new Map(settings.roles

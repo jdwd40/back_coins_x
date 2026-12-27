@@ -62,6 +62,29 @@ describe('settings maths', () => {
     expect(adminSettings.marketNowMs(s, 11000)).toBe(6000);
   });
 
+  test('real time is recovered from market time across speeds and pauses', () => {
+    let s = adminSettings.withClockChange(DEFAULT_SETTINGS, { speed: 20 }, 1000000);
+    s = adminSettings.withClockChange(s, { paused: true }, 1010000);
+    s = adminSettings.withClockChange(s, { paused: false, speed: 0.1 }, 9000000);
+    for (const real of [900000, 1000500, 1005000, 9000000, 9500000]) {
+      const at = real < 1000000 ? real : real < 1010000 ? 1000000 + (real - 1000000) * 20 : 1200000 + (real - 9000000) * 0.1;
+      expect(adminSettings.realMsAt(s, at)).toBeCloseTo(real, 3);
+    }
+  });
+
+  test('climates still in use by a running price cycle are never forgotten', () => {
+    let s = DEFAULT_SETTINGS;
+    for (let i = 0; i < 40; i += 1) s = adminSettings.withRegime(s, { regime: 'BUST', intensity: i / 40 }, 1000 + i * 60000);
+    expect(adminSettings.regimeSpanAt(s, 1500).intensity).toBe(0);
+    s = adminSettings.withRegime(s, null, 30 * 24 * HOUR);
+    expect(s.regimeSpans).toHaveLength(1);
+  });
+
+  test('an expired Director pick is not a role', () => {
+    const roles = adminSettings.effectiveRoles(DEFAULT_SETTINGS, { goldenCoinId: 1, goldenExpiresAt: new Date(5000), demonCoinId: 2, demonExpiresAt: new Date(1) }, 1000);
+    expect([[...roles.golden], [...roles.demon]]).toEqual([[1], []]);
+  });
+
   test('a single-event cap balances directions across coins', () => {
     const { planAdaptiveEventTargets } = require('../game/adaptiveDirectorEventPlan');
     const plan = planAdaptiveEventTargets({
@@ -235,6 +258,31 @@ describe('coin prices', () => {
     expect((await one('SELECT count(*)::int n FROM coins WHERE NOT retired AND current_price <> cycle_baseline_price')).n).toBe(0);
   });
 
+  test('players and bots never see an admin price change as a market move', async () => {
+    await service.updateCoin(1, { price: 5000 });
+    const now = new Date(Date.now() + 1000);
+    const signal = (await getPersistentMarketSignals({ now })).coins.find((c) => c.coinId === 1);
+    expect(signal).toMatchObject({ currentPrice: 5000, recentChangePct: null });
+    const seen = (await loadPersistentBotMarketSnapshot({ world, nowMs: now.getTime() })).coins.find((c) => c.coinId === 1);
+    expect(seen).toMatchObject({ recentChangePct: null, history: [5000] });
+  });
+
+  test('a batch that waited behind a price change still runs', async () => {
+    const original = db.getClient;
+    let first = true;
+    jest.spyOn(db, 'getClient').mockImplementation(async () => {
+      if (first) {
+        first = false; // the writer has read its clock; the admin gets in first
+        await new Promise((r) => setTimeout(r, 20));
+        await service.updateCoin(1, { price: 50 });
+      }
+      return original();
+    });
+    const before = (await one('SELECT count(*)::int n FROM market_history')).n;
+    await simulator.updateAllPrices();
+    expect((await one('SELECT count(*)::int n FROM market_history')).n).toBe(before + 1);
+  });
+
   test('a dead coin cannot be repriced', async () => {
     await db.query('UPDATE coins SET current_price = 0 WHERE coin_id = 1');
     await db.query("UPDATE market_coin_state SET status = 'DEAD', died_at = now() WHERE coin_id = 1");
@@ -310,6 +358,25 @@ describe('users', () => {
     expect((await login()).status).toBe(401);
     await service.updateUser(1, { disabled: false });
     expect((await profile()).status).toBe(200);
+  });
+
+  test('editing a player during a trade cannot deadlock', async () => {
+    await economy.provisionPersistentAccount({ userId: 1 });
+    const trade = await db.getClient(); // same lock order as a real trade
+    try {
+      await trade.query('BEGIN');
+      const { rows: [account] } = await trade.query('SELECT * FROM persistent_accounts WHERE user_id = 1 FOR UPDATE');
+      const edit = service.updateUser(1, { username: 'edited', cash: 5 });
+      await new Promise((r) => setTimeout(r, 200));
+      await trade.query(
+        `INSERT INTO persistent_transactions (account_id, world_id, user_id, coin_id, type, quantity, price, total_amount)
+         VALUES ($1, $2, 1, 1, 'BUY', 1, 1, 1)`, [account.account_id, account.world_id]);
+      await trade.query('COMMIT');
+      await edit;
+    } finally {
+      trade.release();
+    }
+    expect((await one('SELECT username FROM users WHERE user_id = 1')).username).toBe('edited');
   });
 
   test('edits apply, duplicates are refused and passwords never reach the log', async () => {

@@ -74,6 +74,8 @@ async function loadCommittedPastPrices(queryable, {
   coinIds,
   nowMs,
   epochStartedAtMs,
+  // Ticks from before an admin price change are not comparable (null = none).
+  historyFloor = () => null,
   lookbackMs = marketDomain.PUBLIC_SIGNAL_LOOKBACK_MS || 60000
 } = {}) {
   const pastPrices = new Map();
@@ -83,9 +85,9 @@ async function loadCommittedPastPrices(queryable, {
   const epochStartedAt = new Date(epochStartedAtMs).toISOString();
   const placeholders = coinIdList.map((_, i) => `$${i + 3}`).join(', ');
   const histSql = `
-    SELECT coin_id, price
+    SELECT coin_id, price, created_at
     FROM (
-      SELECT coin_id, price,
+      SELECT coin_id, price, created_at,
              ROW_NUMBER() OVER (PARTITION BY coin_id ORDER BY created_at DESC) AS rn
         FROM price_history
        WHERE coin_id IN (${placeholders})
@@ -99,6 +101,8 @@ async function loadCommittedPastPrices(queryable, {
   const { rows: histRows } = await queryable.query(histSql, [cutoff, epochStartedAt, ...coinIdList]);
   for (const h of histRows) {
     const p = parseNum(h.price);
+    const floor = historyFloor(Number(h.coin_id));
+    if (floor !== null && new Date(h.created_at).getTime() < floor) continue;
     if (p != null) pastPrices.set(Number(h.coin_id), p);
   }
   return pastPrices;
@@ -130,6 +134,7 @@ async function getPersistentMarketSignals({ queryable = db, now = new Date() } =
     }
 
     const worldId = world.worldId;
+    const settings = await adminSettings.loadAdminSettings(client);
 
     // Director: direct read, no FOR UPDATE (do not acquire mutation/lock path)
     const { rows: dirRows } = await client.query(
@@ -144,7 +149,6 @@ async function getPersistentMarketSignals({ queryable = db, now = new Date() } =
         intensity: intensity == null ? 0 : (Math.round(intensity * 1000) / 1000)
       };
       // A climate forced from the admin panel is the climate players are in.
-      const settings = await adminSettings.loadAdminSettings(client);
       const forced = adminSettings.regimeSpanAt(settings, adminSettings.marketNowMs(settings, nowDate.getTime()));
       if (forced !== null) {
         director = { regime: forced.regime, intensity: Math.round(forced.intensity * 1000) / 1000 };
@@ -170,7 +174,8 @@ async function getPersistentMarketSignals({ queryable = db, now = new Date() } =
     const pastPrices = await loadCommittedPastPrices(client, {
       coinIds: coinIdList,
       nowMs: nowDate.getTime(),
-      epochStartedAtMs: world.epochStartedAtMs
+      epochStartedAtMs: world.epochStartedAtMs,
+      historyFloor: (coinId) => adminSettings.historyFloorMs(settings, coinId)
     });
 
     const coins = coinRows.map((row) => {

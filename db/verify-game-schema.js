@@ -2156,19 +2156,14 @@ async function verifyPersistentCoinEvents(q, problems) {
   // only changes at event boundaries, so measuring at each event's
   // starts_at is exact for all three counts. Caps are validated config
   // constants passed as bound parameters, never interpolated.
-  const eventCaps = { ...resolveSimulationConfig().persistentEvents };
-  // The admin panel may have raised the caps; history is judged against the
-  // largest cap that was ever in force, not only the built-in one.
+  // The admin panel may have raised the caps, so history is judged against the
+  // largest cap ever in force. It is read inside the same statement as the
+  // events: the live writer may be adding both while this runs.
+  const eventCaps = resolveSimulationConfig().persistentEvents;
   const adminReg = await q(`SELECT to_regclass('public.admin_settings') AS reg`);
-  if (adminReg.rows[0].reg) {
-    const { rows } = await q(`SELECT (settings->>'eventCapHighWater')::int AS cap FROM admin_settings WHERE id = 1`);
-    const cap = rows.length === 0 ? null : rows[0].cap;
-    if (cap !== null) {
-      eventCaps.maxActivePerCoin = Math.max(eventCaps.maxActivePerCoin, cap);
-      eventCaps.maxActivePositivePerCoin = Math.max(eventCaps.maxActivePositivePerCoin, cap - 1);
-      eventCaps.maxActiveNegativePerCoin = Math.max(eventCaps.maxActiveNegativePerCoin, cap - 1);
-    }
-  }
+  const highWater = adminReg.rows[0].reg
+    ? `(SELECT (settings->>'eventCapHighWater')::int FROM admin_settings WHERE id = 1)`
+    : 'NULL::int';
   const overCap = await q(
     `SELECT count(*)::int AS n FROM (
        SELECT e1.event_id
@@ -2177,9 +2172,9 @@ async function verifyPersistentCoinEvents(q, problems) {
          ON e2.world_id = e1.world_id AND e2.coin_id = e1.coin_id
         AND e2.starts_at <= e1.starts_at AND e2.ends_at > e1.starts_at
        GROUP BY e1.event_id
-       HAVING count(*) > $1
-          OR count(*) FILTER (WHERE e2.direction = 'POSITIVE') > $2
-          OR count(*) FILTER (WHERE e2.direction = 'NEGATIVE') > $3
+       HAVING count(*) > GREATEST($1::int, ${highWater})
+          OR count(*) FILTER (WHERE e2.direction = 'POSITIVE') > GREATEST($2::int, ${highWater} - 1)
+          OR count(*) FILTER (WHERE e2.direction = 'NEGATIVE') > GREATEST($3::int, ${highWater} - 1)
      ) d`,
     [eventCaps.maxActivePerCoin, eventCaps.maxActivePositivePerCoin, eventCaps.maxActiveNegativePerCoin]
   );

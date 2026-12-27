@@ -253,7 +253,7 @@ class MarketSimulator {
   async updateAllPrices({ nowMs } = {}) {
     let client;
     try {
-      const batchNowMs = nowMs === undefined ? Date.now() : nowMs;
+      let batchNowMs = nowMs === undefined ? Date.now() : nowMs;
       if (typeof batchNowMs !== 'number' || !Number.isFinite(batchNowMs)) {
         throw new Error(`[MARKET] batch instant must be a finite number; received ${String(nowMs)}`);
       }
@@ -281,6 +281,9 @@ class MarketSimulator {
       // can deadlock against them.
       const result = await client.query('SELECT coin_id, current_price, cycle_baseline_price, retired FROM coins ORDER BY coin_id FOR UPDATE');
       const coins = result.rows;
+      // Re-read the clock now the locks are held: an admin price change may
+      // have committed a newer checkpoint while this batch was waiting.
+      if (nowMs === undefined) batchNowMs = Date.now();
 
       // Admin panel settings, read under the coin locks: every admin change
       // takes the same locks first, so a batch sees one consistent version.
@@ -401,8 +404,11 @@ class MarketSimulator {
         config
       };
 
-      // The condition's return window is market time over real-time history.
-      const windowMs = config.persistent.condition.recentReturnWindowMs / settings.speed;
+      // The condition's return window is market time; history is stamped in
+      // real time, so find the real instant the window opened.
+      const windowOpenMs = adminSettings.realMsAt(
+        settings, marketNowMs - config.persistent.condition.recentReturnWindowMs
+      );
       const batchInstant = new Date(batchNowMs).toISOString();
 
       let totalMarketValue = 0;
@@ -492,7 +498,7 @@ class MarketSimulator {
             WHERE coin_id = $1 AND created_at >= $2 AND price > 0
               AND ${PERSISTENT_PH}
             ORDER BY created_at ASC LIMIT 1`,
-          [coin.coin_id, new Date(Math.max(batchNowMs - windowMs, historyFloor(coin.coin_id) ?? -Infinity)).toISOString()]
+          [coin.coin_id, new Date(Math.max(windowOpenMs, historyFloor(coin.coin_id) ?? -Infinity)).toISOString()]
         );
         const windowOpen = windowOpenRows.rows.length > 0 ? parseFloat(windowOpenRows.rows[0].price) : newPrice;
         const recentLogReturn = windowOpen > 0 ? Math.log(newPrice / windowOpen) : 0;

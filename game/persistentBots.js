@@ -261,16 +261,18 @@ async function readMarketSnapshotRows({ world, nowMs, queryable, historyWindow }
   }
   const historyByCoinId = new Map();
   for (const row of coinRows) {
+    const floorMs = adminSettings.historyFloorMs(settings, row.coin_id);
     const { rows: historyRows } = await queryable.query(
       `SELECT price FROM (
          SELECT price, created_at FROM price_history
          WHERE coin_id = $1
            AND ${PERSISTENT_PH}
+           AND created_at >= COALESCE($3::timestamptz, '-infinity')
          ORDER BY created_at DESC
          LIMIT $2
        ) recent
        ORDER BY created_at ASC`,
-      [row.coin_id, historyWindow]
+      [row.coin_id, historyWindow, floorMs === null ? null : new Date(floorMs).toISOString()]
     );
     historyByCoinId.set(row.coin_id, historyRows.map((h) => parseFloat(h.price)));
   }
@@ -279,7 +281,8 @@ async function readMarketSnapshotRows({ world, nowMs, queryable, historyWindow }
   const pastPrices = await persistentMarketSignalsService.loadCommittedPastPrices(queryable, {
     coinIds: coinRows.map((r) => r.coin_id),
     nowMs,
-    epochStartedAtMs: world.epochStartedAtMs
+    epochStartedAtMs: world.epochStartedAtMs,
+    historyFloor: (coinId) => adminSettings.historyFloorMs(settings, coinId)
   });
   return { coinRows, stateByCoinId, checkpointByCoinId, activeEventsByCoin, historyByCoinId, pastPrices, marketNowMs: adminSettings.marketNowMs(settings, nowMs) };
 }

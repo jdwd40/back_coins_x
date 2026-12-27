@@ -23,7 +23,9 @@ const LIMITS = Object.freeze({
   price: Object.freeze({ min: 0.0001, max: 1000000 })
 });
 const ROLE_IDS = Object.freeze(['GOLDEN', 'DEMON']);
-const MAX_REGIME_SPANS = 10;
+// Market time to remember ended climates and clock speeds for. Longer than any
+// price cycle, crash episode or return window that can still refer to them.
+const MARKET_MEMORY_MS = 7 * 24 * 60 * 60 * 1000;
 // Longest engine look-behind over price history (the condition return window).
 const REBASE_MEMORY_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -33,6 +35,7 @@ const DEFAULT_SETTINGS = Object.freeze({
   paused: false,
   deathsEnabled: true,
   clock: null, // { realMs, marketMs } anchor; null = real time
+  clockHistory: Object.freeze([]), // earlier { realMs, marketMs, rate } segments, oldest first
   maxEventsPerCoin: null, // null = built-in caps
   eventCapHighWater: null, // largest cap ever applied (schema verifier)
   baseEventsPerSide: 1,
@@ -85,6 +88,10 @@ function normalizeSettings(raw) {
     if (typeof s.clock !== 'object') fail('clock must be an anchor or null.');
     requireInstant('clock.realMs', s.clock.realMs);
     requireInstant('clock.marketMs', s.clock.marketMs);
+  }
+  if (!Array.isArray(s.clockHistory)) fail('clockHistory must be a list.');
+  for (const segment of s.clockHistory) {
+    for (const key of ['realMs', 'marketMs', 'rate']) requireInstant(`clockHistory.${key}`, segment[key]);
   }
   if (s.maxEventsPerCoin !== null) requireNumber('maxEventsPerCoin', s.maxEventsPerCoin, LIMITS.maxEventsPerCoin, true);
   if (s.eventCapHighWater !== null) requireNumber('eventCapHighWater', s.eventCapHighWater, LIMITS.maxEventsPerCoin, true);
@@ -146,12 +153,32 @@ function marketNowMs(settings, realNowMs) {
 // Apply a speed/pause change by anchoring the clock at the current instant.
 function withClockChange(settings, { speed = settings.speed, paused = settings.paused }, realNowMs) {
   if (speed === settings.speed && paused === settings.paused) return settings;
+  const marketMs = marketNowMs(settings, realNowMs);
+  const segments = settings.clock === null ? [] : [
+    ...settings.clockHistory,
+    { ...settings.clock, rate: settings.paused ? 0 : settings.speed }
+  ];
   return {
     ...settings,
     speed,
     paused,
-    clock: { realMs: realNowMs, marketMs: marketNowMs(settings, realNowMs) }
+    clock: { realMs: realNowMs, marketMs },
+    // A segment ends where the next begins; drop those ended long ago.
+    clockHistory: segments.filter((_, i) => (i + 1 < segments.length ? segments[i + 1].marketMs : marketMs) > marketMs - MARKET_MEMORY_MS)
   };
+}
+
+// Inverse of the market clock: the latest real instant at which market time
+// was at or before marketMs, across every speed change and pause.
+function realMsAt(settings, marketMs) {
+  if (settings.clock === null) return marketMs;
+  const segments = [...settings.clockHistory, { ...settings.clock, rate: settings.paused ? 0 : settings.speed }];
+  for (let i = segments.length - 1; i >= 0; i -= 1) {
+    const { realMs, marketMs: startMs, rate } = segments[i];
+    if (marketMs >= startMs) return rate === 0 ? realMs : realMs + (marketMs - startMs) / rate;
+  }
+  // Before the first change the two clocks ran together.
+  return segments[0].realMs - (segments[0].marketMs - marketMs);
 }
 
 // --- engine config ----------------------------------------------------------
@@ -195,9 +222,9 @@ function regimeSpanAt(settings, marketMs) {
 function withRegime(settings, next, marketMs) {
   const spans = settings.regimeSpans
     .map((span) => (span.toMs === null ? { ...span, toMs: marketMs } : span))
-    .filter((span) => span.toMs > span.fromMs);
+    .filter((span) => span.toMs > span.fromMs && span.toMs > marketMs - MARKET_MEMORY_MS);
   if (next !== null) spans.push({ regime: next.regime, intensity: next.intensity, fromMs: marketMs, toMs: null });
-  return { ...settings, regimeSpans: spans.slice(-MAX_REGIME_SPANS) };
+  return { ...settings, regimeSpans: spans };
 }
 
 // Overlay forced climates on the deterministic Market Director. regimeAt stays
@@ -225,8 +252,11 @@ function effectiveRoles(settings, decision, realNowMs) {
     (entry.role === 'GOLDEN' ? golden : demon).add(entry.coinId);
   }
   if (settings.autoRoles && decision) {
-    const g = decision.goldenCoinId ?? null;
-    const d = decision.demonCoinId ?? null;
+    const held = (coinId, expiresAt) => (
+      coinId !== null && coinId !== undefined && new Date(expiresAt).getTime() > realNowMs ? coinId : null
+    );
+    const g = held(decision.goldenCoinId, decision.goldenExpiresAt);
+    const d = held(decision.demonCoinId, decision.demonExpiresAt);
     if (g !== null && !demon.has(Number(g))) golden.add(Number(g));
     if (d !== null && !golden.has(Number(d))) demon.add(Number(d));
   }
@@ -254,6 +284,7 @@ module.exports = {
   loadAdminSettings,
   saveAdminSettings,
   marketNowMs,
+  realMsAt,
   withClockChange,
   perSideCap,
   engineConfig,
