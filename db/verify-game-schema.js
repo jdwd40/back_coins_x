@@ -2164,18 +2164,27 @@ async function verifyPersistentCoinEvents(q, problems) {
   const highWater = adminReg.rows[0].reg
     ? `(SELECT (settings->>'eventCapHighWater')::int FROM admin_settings WHERE id = 1)`
     : 'NULL::int';
+  // One running count over the boundaries rather than a self-join, whose cost
+  // grew with the square of each coin's history until deploys timed out. Ends
+  // sort before starts at the same instant (windows are half-open), and the
+  // default RANGE frame counts simultaneous starts together.
   const overCap = await q(
     `SELECT count(*)::int AS n FROM (
-       SELECT e1.event_id
-       FROM persistent_coin_events e1
-       JOIN persistent_coin_events e2
-         ON e2.world_id = e1.world_id AND e2.coin_id = e1.coin_id
-        AND e2.starts_at <= e1.starts_at AND e2.ends_at > e1.starts_at
-       GROUP BY e1.event_id
-       HAVING count(*) > GREATEST($1::int, ${highWater})
-          OR count(*) FILTER (WHERE e2.direction = 'POSITIVE') > GREATEST($2::int, ${highWater} - 1)
-          OR count(*) FILTER (WHERE e2.direction = 'NEGATIVE') > GREATEST($3::int, ${highWater} - 1)
-     ) d`,
+       SELECT is_start,
+              sum(step) OVER w AS total,
+              sum(step) FILTER (WHERE direction = 'POSITIVE') OVER w AS positive,
+              sum(step) FILTER (WHERE direction = 'NEGATIVE') OVER w AS negative
+       FROM (
+         SELECT world_id, coin_id, direction, starts_at AS at, 1 AS is_start, 1 AS step FROM persistent_coin_events
+         UNION ALL
+         SELECT world_id, coin_id, direction, ends_at, 0, -1 FROM persistent_coin_events
+       ) b
+       WINDOW w AS (PARTITION BY world_id, coin_id ORDER BY at, is_start)
+     ) d
+     WHERE is_start = 1
+       AND (total > GREATEST($1::int, ${highWater})
+         OR positive > GREATEST($2::int, ${highWater} - 1)
+         OR negative > GREATEST($3::int, ${highWater} - 1))`,
     [eventCaps.maxActivePerCoin, eventCaps.maxActivePositivePerCoin, eventCaps.maxActiveNegativePerCoin]
   );
   if (overCap.rows[0].n > 0) problems.push(`INVARIANT VIOLATION: ${overCap.rows[0].n} persistent coin events overlap beyond the configured active caps (${eventCaps.maxActivePerCoin} total / ${eventCaps.maxActivePositivePerCoin} positive / ${eventCaps.maxActiveNegativePerCoin} negative per coin)`);
