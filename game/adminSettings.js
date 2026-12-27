@@ -23,8 +23,8 @@ const LIMITS = Object.freeze({
   price: Object.freeze({ min: 0.0001, max: 1000000 })
 });
 const ROLE_IDS = Object.freeze(['GOLDEN', 'DEMON']);
-// Market time to remember ended climates and clock speeds for. Longer than any
-// price cycle, crash episode or return window that can still refer to them.
+// Market time to remember earlier clock speeds for: far longer than the
+// condition return window, the only thing that looks back through them.
 const MARKET_MEMORY_MS = 7 * 24 * 60 * 60 * 1000;
 // Longest engine look-behind over price history (the condition return window).
 const REBASE_MEMORY_MS = 7 * 24 * 60 * 60 * 1000;
@@ -217,12 +217,12 @@ function regimeSpanAt(settings, marketMs) {
 }
 
 // End the running climate span and optionally open a new one. Ended spans are
-// kept: a price cycle looks its climate up by its START instant, so dropping
+// all kept (one per admin click): a price cycle looks its climate up by its START instant, so dropping
 // a span would re-price cycles already in flight and make prices jump.
 function withRegime(settings, next, marketMs) {
   const spans = settings.regimeSpans
     .map((span) => (span.toMs === null ? { ...span, toMs: marketMs } : span))
-    .filter((span) => span.toMs > span.fromMs && span.toMs > marketMs - MARKET_MEMORY_MS);
+    .filter((span) => span.toMs > span.fromMs);
   if (next !== null) spans.push({ regime: next.regime, intensity: next.intensity, fromMs: marketMs, toMs: null });
   return { ...settings, regimeSpans: spans };
 }

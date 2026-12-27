@@ -77,7 +77,8 @@ describe('settings maths', () => {
     for (let i = 0; i < 40; i += 1) s = adminSettings.withRegime(s, { regime: 'BUST', intensity: i / 40 }, 1000 + i * 60000);
     expect(adminSettings.regimeSpanAt(s, 1500).intensity).toBe(0);
     s = adminSettings.withRegime(s, null, 30 * 24 * HOUR);
-    expect(s.regimeSpans).toHaveLength(1);
+    expect(adminSettings.regimeSpanAt(s, 1500).intensity).toBe(0);
+    expect(adminSettings.regimeSpanAt(s, 31 * 24 * HOUR)).toBeNull();
   });
 
   test('an expired Director pick is not a role', () => {
@@ -399,6 +400,20 @@ describe('users', () => {
       expect(await one('SELECT username, email FROM users WHERE user_id = 1')).toEqual({ username: 'deleted_1', email: 'deleted_1@deleted.invalid' });
     } finally {
       await db.query('DROP TABLE admin_fk_probe');
+    }
+  });
+
+  test('deleting a player waits for a signup still opening their account', async () => {
+    const signup = await db.getClient();
+    try {
+      await signup.query('BEGIN');
+      await economy.provisionPersistentAccount({ userId: 2, queryable: signup });
+      const removal = service.deleteUser(2);
+      await new Promise((r) => setTimeout(r, 200));
+      await signup.query('COMMIT');
+      expect(await removal).toEqual({ outcome: 'deleted' });
+    } finally {
+      signup.release();
     }
   });
 

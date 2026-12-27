@@ -394,6 +394,8 @@ function deleteUser(userId) {
   return marketTransaction(async ({ client }) => {
     const user = await requireUser(client, userId);
     if (user.is_bot) throw new AdminInputError('Bots cannot be deleted; reset them instead.');
+    // Accounts are locked; now stop signup provisioning from adding another.
+    await client.query('SELECT 1 FROM users WHERE user_id = $1 FOR UPDATE', [userId]);
     for (const table of ['persistent_holdings', 'persistent_transactions', 'persistent_loans', 'persistent_accounts']) {
       await client.query(`DELETE FROM ${table} WHERE user_id = $1`, [userId]);
     }
